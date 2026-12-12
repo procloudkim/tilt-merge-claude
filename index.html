@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<link rel="icon" href="data:,">
+<title>기울여 머지</title>
+<style>
+  :root { --bg: #0d1117; --card: #161b22; --line: #30363d; --fg: #e6edf3; --dim: #8b949e; --blue: #1f6feb; --green: #238636; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 26rem; margin: 0 auto; padding: .8rem; text-align: center; background: var(--bg); color: var(--fg); touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+  h1 { font-size: 1.45rem; margin: .2rem 0; letter-spacing: -.02em; }
+  .sub { color: var(--dim); font-size: .92rem; margin: .2rem 0 .6rem; line-height: 1.45; }
+  #hud { display: grid; grid-template-columns: repeat(5, 1fr); gap: .3rem; font-variant-numeric: tabular-nums; font-size: .9rem; margin: .4rem 0; }
+  #hud span { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: .3rem 0; }
+  #board { position: relative; width: 100%; aspect-ratio: 1; border-radius: .9rem; overflow: hidden; border: 1px solid var(--line); background: var(--card); }
+  #board video, #board canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #board video { object-fit: cover; }
+  button { font: inherit; font-size: 1.05rem; padding: .75rem 1rem; margin: .25rem; border: 0; border-radius: .6rem; background: var(--green); color: #fff; cursor: pointer; transition: transform .08s; }
+  button:active { transform: scale(.95); }
+  button:focus-visible { outline: 3px solid #58a6ff; outline-offset: 2px; }
+  button.ghost { background: var(--card); border: 1px solid var(--line); }
+  [hidden] { display: none !important; }
+  #controls { display: flex; align-items: center; justify-content: center; gap: .8rem; margin-top: .5rem; }
+  #pad { display: grid; grid-template-columns: repeat(3, 3.4rem); gap: .25rem; }
+  #pad button { background: var(--blue); margin: 0; padding: .75rem 0; touch-action: none; }
+  #force { width: 5.5rem; height: 5.5rem; border-radius: 50%; background: #9e6a03; font-size: 1rem; line-height: 1.2; touch-action: none; }
+  #force:disabled { opacity: .35; }
+  #status { min-height: 1.4em; color: var(--dim); margin: .5rem 0 .2rem; }
+  #result { background: var(--card); border: 1px solid var(--line); border-radius: .9rem; padding: .8rem; margin-top: .6rem; }
+  #rank { font-size: 3.4rem; font-weight: 800; margin: 0; line-height: 1; }
+  pre { text-align: left; white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line); padding: .8rem; border-radius: .6rem; font-size: .85rem; }
+  .toggles { margin-top: .3rem; }
+</style>
+</head>
+<body>
+<h1>🎱 기울여 머지</h1>
+<p class="sub">휴대폰을 기울여 <b>git 공</b>을 굴리세요. 🧪 테스트 4개를 통과시키고 🟢 <b>main</b>에 넣으면 머지! 🔴 conflict에 빠지면 리베이스.<br>위기엔 <b>흔들어서 ⚡ force push</b>(1.5초 무적). 세로 화면 권장.</p>
+<div id="hud" aria-live="off">
+  <span id="hStage">🗂 1/3</span><span id="hTests">🧪 0/4</span><span id="hConf">💥 0</span><span id="hForce">⚡ 3</span><span id="hTime">0.0s</span>
+</div>
+<div id="board">
+  <video id="cam" playsinline muted autoplay hidden></video>
+  <canvas id="c" role="img" aria-label="게임 판: 공, 테스트, 충돌 구멍, main 목표"></canvas>
+</div>
+<p id="status" aria-live="polite">시작을 누르면 동작 센서 권한을 묻습니다.</p>
+<button id="start">▶ 시작하기</button>
+<div class="toggles">
+  <button id="ar" class="ghost" aria-pressed="false">📷 AR 모드</button>
+  <button id="mute" class="ghost" aria-pressed="false">🔊 소리 켬</button>
+</div>
+<div id="controls" hidden>
+  <div id="pad" aria-label="방향 버튼 (누르고 있으면 이동)">
+    <span></span><button data-d="0,-1" aria-label="위">▲</button><span></span>
+    <button data-d="-1,0" aria-label="왼쪽">◀</button><span></span><button data-d="1,0" aria-label="오른쪽">▶</button>
+    <span></span><button data-d="0,1" aria-label="아래">▼</button><span></span>
+  </div>
+  <button id="force" aria-label="force push 사용">⚡<br>force push</button>
+</div>
+<div id="result" hidden>
+  <p id="rank">S</p>
+  <p id="score"></p>
+  <pre id="msg"></pre>
+  <button id="copy">📋 커밋 메시지 복사</button>
+  <button id="share" class="ghost" hidden>공유</button>
+  <button id="again" class="ghost">↻ 다시 하기</button>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const W = 360, cv = $('c'), ctx = cv.getContext('2d');
+const DPR = Math.min(3, devicePixelRatio || 1);
+cv.width = cv.height = W * DPR; ctx.scale(DPR, DPR);
+
+// tuning
+const R = 11, ACC = 0.32, FRICTION = 0.955, MAXV = 7, TILT_MAX = 22, SHAKE_DELTA = 28;
+const GHOST_MS = 1500, CHARGES = 3, GOAL_R = 18, BANNER_MS = 1300;
+// hole: [x, y, moveX, moveY, speed, radius]
+const LEVELS = [
+  { name: 'hotfix', start: [40, 40], goal: [320, 320],
+    walls: [[0, 100, 250, 14], [110, 200, 250, 14], [0, 290, 200, 14]],
+    holes: [[300, 50], [170, 150], [60, 245], [260, 255], [250, 330]],
+    tests: [[160, 50], [320, 150], [40, 160], [150, 245]] },
+  { name: 'release-branch', start: [320, 40], goal: [40, 325],
+    walls: [[110, 100, 250, 14], [0, 200, 250, 14], [160, 290, 200, 14]],
+    holes: [[200, 55], [180, 150, 120, 0, 1.2], [300, 250], [150, 345, 0, 0, 0, 14]],
+    tests: [[40, 50], [330, 150], [180, 250], [260, 330]] },
+  { name: 'friday-deploy', start: [40, 40], goal: [40, 332],
+    walls: [[0, 100, 280, 14], [80, 200, 280, 14], [0, 290, 280, 14]],
+    holes: [[150, 55, 90, 0, 1.6], [200, 150, 100, 30, 2], [180, 250, 90, 0, 1.8], [180, 332, 80, 0, 1.4]],
+    tests: [[330, 55], [40, 150], [200, 250], [330, 332]] },
+];
+const TEST_NAMES = ['unit', 'lint', 'e2e', 'type-check'];
+
+let lv, L, ball, tests, results, stageMs, stageConf, charges, forceUsed, ghostUntil, freezeUntil, banner;
+let playing = false, sensor = false, tilt = { x: 0, y: 0 }, base = null, rawTilt = null, keys = { x: 0, y: 0 };
+let particles = [], trail = [], shakeUntil = 0, flash = null, lastT = 0, raf, lastBump = 0, lastNag = 0, lastShake = 0, prevAcc = null;
+
+// ---------- pure helpers (self-checked below) ----------
+function stageScore(ms, conf, chargesLeft) { return Math.max(0, Math.round(1000 - ms / 40 - conf * 150)) + chargesLeft * 50; }
+function rankOf(score) { return score >= 2400 ? 'S' : score >= 1800 ? 'A' : score >= 1200 ? 'B' : 'C'; }
+function commitMessage(results, score, rank, used, control) {
+  const lines = results.map((r, i) => `- stage ${i + 1} ${r.name}: ${(r.ms / 1000).toFixed(1)}s, ${r.conf} conflict${r.conf === 1 ? '' : 's'}`);
+  const total = results.reduce((s, r) => s + r.conf, 0);
+  const head = total === 0 ? 'merge: land feature/tilt into main, zero conflicts' : 'merge: land feature/tilt into main';
+  return `${head} (rank ${rank}, ${score} pts)\n\n${lines.join('\n')}\n- force pushes used: ${used}\n- steered by: ${control}`;
+}
+console.assert(stageScore(10000, 1, 2) === 700, 'stageScore');
+console.assert(rankOf(2400) === 'S' && rankOf(1799) === 'B' && rankOf(0) === 'C', 'rankOf');
+console.assert(commitMessage([{ name: 'hotfix', ms: 8200, conf: 1 }], 900, 'C', 0, 'buttons')
+  === 'merge: land feature/tilt into main (rank C, 900 pts)\n\n- stage 1 hotfix: 8.2s, 1 conflict\n- force pushes used: 0\n- steered by: buttons', 'commitMessage');
+
+// ---------- sound (WebAudio synth, no files) ----------
+let ac = null, muted = false;
+function tone(f, dur = .12, type = 'sine', vol = .14, to = null, delay = 0) {
+  if (!ac || muted) return;
+  const t = ac.currentTime + delay, o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + dur + .02);
+}
+const sfx = {
+  pick: n => tone(523 * 2 ** (n * 4 / 12), .15, 'triangle', .16),
+  ready: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, .18, 'triangle', .14, null, i * .07)),
+  conflict: () => { tone(160, .45, 'sawtooth', .18, 50); tone(110, .45, 'square', .08, 40); },
+  bump: () => tone(200, .05, 'square', .04),
+  nag: () => tone(180, .15, 'square', .08, 150),
+  force: () => tone(180, .45, 'sawtooth', .12, 1400),
+  clear: () => [523, 659, 784].forEach(f => tone(f, .6, 'triangle', .1)),
+  win: () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, .35, 'triangle', .13, null, i * .1)),
+};
+const buzz = p => navigator.vibrate?.(p);
+
+// ---------- effects ----------
+function burst(x, y, color, n = 18, speed = 4) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 6.283, s = Math.random() * speed + 1;
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, c: color });
+  }
+}
+const say = t => { $('status').textContent = t; };
+
+// ---------- game flow ----------
+function holePos(h, t) { const [x, y, mx = 0, my = 0, sp = 0, r = 16] = h; return { x: x + mx * Math.sin(t * sp), y: y + my * Math.sin(t * sp * 1.3), r }; }
+function resetBall() { ball = { x: L.start[0], y: L.start[1], vx: 0, vy: 0 }; trail = []; }
+
+function loadStage(i) {
+  lv = i; L = LEVELS[i]; tests = L.tests.map(() => false);
+  stageMs = 0; stageConf = 0; charges = CHARGES; ghostUntil = 0;
+  resetBall();
+  if (rawTilt) base = { ...rawTilt };  // re-zero tilt on each stage
+  banner = { text: `Stage ${i + 1}`, sub: L.name, until: performance.now() + BANNER_MS };
+  freezeUntil = banner.until;
+  say(`Stage ${i + 1} · ${L.name} — ${['몸풀기', '움직이는 conflict 주의', '금요일 배포… 타이밍을 노리세요'][i]}`);
+}
+
+function stageClear() {
+  const now = performance.now();
+  results.push({ name: L.name, ms: stageMs, conf: stageConf, chargesLeft: charges });
+  burst(ball.x, ball.y, '#3fb950', 50, 6); flash = { c: '63,185,80', until: now + 350 };
+  buzz([60, 40, 60, 40, 160]); sfx.clear();
+  if (lv + 1 < LEVELS.length) {
+    banner = { text: '✅ merged', sub: `${(stageMs / 1000).toFixed(1)}s · conflict ${stageConf}`, until: now + BANNER_MS };
+    freezeUntil = banner.until;
+    setTimeout(() => playing && loadStage(lv + 1), BANNER_MS);
+  } else finish();
+}
+
+function finish() {
+  playing = false;
+  const score = results.reduce((s, r) => s + stageScore(r.ms, r.conf, r.chargesLeft), 0), rank = rankOf(score);
+  let best = 0; try { best = +localStorage.getItem('tilt-merge-best') || 0; if (score > best) localStorage.setItem('tilt-merge-best', score); } catch {}
+  $('rank').textContent = rank;
+  $('rank').style.color = { S: '#f2cc60', A: '#3fb950', B: '#58a6ff', C: '#8b949e' }[rank];
+  $('score').textContent = `${score}점 ${score > best ? '🏆 최고 기록!' : `(최고 ${best}점)`}`;
+  $('msg').textContent = commitMessage(results, score, rank, forceUsed, sensor ? 'device tilt' : 'arrow buttons');
+  $('result').hidden = false; $('controls').hidden = true; $('share').hidden = !navigator.share;
+  banner = { text: `RANK ${rank}`, sub: `${score} pts`, until: Infinity };
+  setTimeout(() => { sfx.win(); buzz([100, 50, 100, 50, 300]); }, 300);
+  say('🎉 main에 머지했습니다! 커밋 메시지가 만들어졌어요.');
+  draw(performance.now());
+  $('result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function forcePush() {
+  const now = performance.now();
+  if (!playing || now < freezeUntil || now < ghostUntil || charges <= 0) return;
+  charges--; forceUsed++; ghostUntil = now + GHOST_MS;
+  flash = { c: '242,204,96', until: now + 250 }; burst(ball.x, ball.y, '#f2cc60', 24, 5);
+  sfx.force(); buzz(80); say('⚡ git push --force! 1.5초 동안 conflict 무시');
+}
+
+function step(now, dt, f) {
+  if (now < freezeUntil) return;
+  stageMs += dt;
+  const t = stageMs / 1000;
+  const ax = Math.max(-1, Math.min(1, tilt.x + keys.x)), ay = Math.max(-1, Math.min(1, tilt.y + keys.y));
+  ball.vx = (ball.vx + ax * ACC * f) * FRICTION ** f;
+  ball.vy = (ball.vy + ay * ACC * f) * FRICTION ** f;
+  const sp = Math.hypot(ball.vx, ball.vy);
+  if (sp > MAXV) { ball.vx *= MAXV / sp; ball.vy *= MAXV / sp; }  // cap keeps the ball from tunnelling through 14px walls
+  ball.x += ball.vx * f; ball.y += ball.vy * f;
+  let bumped = false;
+  if (ball.x < R) { ball.x = R; ball.vx *= -.4; bumped = true; } if (ball.x > W - R) { ball.x = W - R; ball.vx *= -.4; bumped = true; }
+  if (ball.y < R) { ball.y = R; ball.vy *= -.4; bumped = true; } if (ball.y > W - R) { ball.y = W - R; ball.vy *= -.4; bumped = true; }
+  for (const [x, y, w, h] of L.walls) {
+    const cx = Math.max(x, Math.min(ball.x, x + w)), cy = Math.max(y, Math.min(ball.y, y + h));
+    const dx = ball.x - cx, dy = ball.y - cy, d = Math.hypot(dx, dy);
+    if (d < R && d > 0) { ball.x = cx + dx / d * R; ball.y = cy + dy / d * R; if (Math.abs(dx) > Math.abs(dy)) ball.vx *= -.4; else ball.vy *= -.4; bumped = true; }
+  }
+  if (bumped && sp > 2.5 && now - lastBump > 120) { lastBump = now; sfx.bump(); buzz(10); }
+  trail.push({ x: ball.x, y: ball.y }); if (trail.length > 14) trail.shift();
+
+  if (now >= ghostUntil) for (const h of L.holes) {
+    const p = holePos(h, t);
+    if (Math.hypot(ball.x - p.x, ball.y - p.y) < p.r - 2) {
+      stageConf++; burst(ball.x, ball.y, '#f85149', 30, 5);
+      shakeUntil = now + 350; flash = { c: '248,81,73', until: now + 300 };
+      sfx.conflict(); buzz([120, 60, 120]);
+      say(`💥 CONFLICT! git rebase로 처음부터 (${stageConf}번째)`);
+      resetBall(); break;
+    }
+  }
+  L.tests.forEach(([x, y], i) => {
+    if (tests[i] || Math.hypot(ball.x - x, ball.y - y) > R + 9) return;
+    tests[i] = true; const n = tests.filter(Boolean).length;
+    burst(x, y, '#3fb950', 16, 3); sfx.pick(n); buzz(25);
+    if (n === tests.length) { sfx.ready(); say('✅ CI 통과! 이제 main으로 굴리세요'); } else say(`🧪 ${TEST_NAMES[i]} 통과 (${n}/${tests.length})`);
+  });
+  const gx = ball.x - L.goal[0], gy = ball.y - L.goal[1], gd = Math.hypot(gx, gy);
+  if (gd < GOAL_R) {
+    if (tests.every(Boolean)) return stageClear();
+    const nx = gd ? gx / gd : 1, ny = gd ? gy / gd : 0;  // CI blocks the merge: bounce off main
+    ball.x = L.goal[0] + nx * (GOAL_R + R); ball.y = L.goal[1] + ny * (GOAL_R + R); ball.vx = nx * 4; ball.vy = ny * 4;
+    if (now - lastNag > 900) { lastNag = now; sfx.nag(); buzz(40); say(`🚫 CI 실패: 테스트 ${tests.filter(x => !x).length}개가 남았습니다`); }
+  }
+}
+
+function hud() {
+  $('hStage').textContent = `🗂 ${lv + 1}/${LEVELS.length}`;
+  $('hTests').textContent = `🧪 ${tests.filter(Boolean).length}/${tests.length}`;
+  $('hConf').textContent = `💥 ${stageConf}`;
+  $('hForce').textContent = `⚡ ${charges}`;
+  $('hTime').textContent = (stageMs / 1000).toFixed(1) + 's';
+  $('force').disabled = charges <= 0;
+}
+
+// ---------- drawing ----------
+const arOn = () => !$('cam').hidden;
+function draw(now) {
+  const t = stageMs / 1000;
+  ctx.save();
+  ctx.clearRect(0, 0, W, W);
+  if (now < shakeUntil) ctx.translate((Math.random() - .5) * 10, (Math.random() - .5) * 10);
+  if (arOn()) { ctx.fillStyle = 'rgba(13,17,23,.28)'; ctx.fillRect(-10, -10, W + 20, W + 20); }
+  else {
+    ctx.fillStyle = '#161b22'; ctx.fillRect(-10, -10, W + 20, W + 20);
+    ctx.strokeStyle = 'rgba(139,148,158,.07)'; ctx.lineWidth = 1;
+    for (let i = 20; i < W; i += 20) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, W); ctx.moveTo(0, i); ctx.lineTo(W, i); ctx.stroke(); }
+  }
+  // walls
+  for (const [x, y, w, h] of L.walls) {
+    ctx.fillStyle = arOn() ? 'rgba(230,237,243,.85)' : '#3d444d';
+    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, 5) : ctx.rect(x, y, w, h); ctx.fill();
+  }
+  // goal
+  const ready = tests.every(Boolean), pulse = 1 + Math.sin(now / 200) * .08;
+  ctx.save();
+  if (ready) { ctx.shadowColor = '#3fb950'; ctx.shadowBlur = 25; }
+  ctx.beginPath(); ctx.arc(L.goal[0], L.goal[1], GOAL_R * (ready ? pulse : 1), 0, 7);
+  ctx.fillStyle = ready ? '#2ea043' : 'rgba(46,160,67,.25)'; ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 11px ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(ready ? 'main' : 'CI', L.goal[0], L.goal[1] + 1);
+  // conflict holes
+  for (const h of L.holes) {
+    const p = holePos(h, t), g = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, p.r);
+    g.addColorStop(0, '#000'); g.addColorStop(.6, '#8e1519'); g.addColorStop(1, '#f85149');
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fillStyle = g; ctx.fill();
+    if (h[4]) { ctx.strokeStyle = `rgba(248,81,73,${.4 + Math.sin(now / 150) * .3})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 4, 0, 7); ctx.stroke(); }
+  }
+  // tests
+  ctx.font = 'bold 8px ui-monospace, monospace';
+  L.tests.forEach(([x, y], i) => {
+    if (tests[i]) return;
+    const by = y + Math.sin(now / 250 + i) * 3;  // drawn, not emoji: canvas emoji fonts vary by device
+    ctx.beginPath(); ctx.arc(x, by, 10, 0, 7); ctx.fillStyle = 'rgba(63,185,80,.2)'; ctx.fill();
+    ctx.strokeStyle = '#3fb950'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#3fb950'; ctx.fillText('test', x, by + 1);
+  });
+  // trail + ball
+  const ghost = now < ghostUntil;
+  trail.forEach((p, i) => { ctx.beginPath(); ctx.arc(p.x, p.y, R * i / trail.length, 0, 7); ctx.fillStyle = ghost ? `rgba(242,204,96,${i / trail.length * .5})` : `rgba(88,166,255,${i / trail.length * .35})`; ctx.fill(); });
+  ctx.save();
+  ctx.shadowColor = ghost ? '#f2cc60' : '#58a6ff'; ctx.shadowBlur = ghost ? 30 : 12;
+  const bg = ctx.createRadialGradient(ball.x - 4, ball.y - 4, 1, ball.x, ball.y, R);
+  bg.addColorStop(0, '#fff'); bg.addColorStop(1, ghost ? '#f2cc60' : '#1f6feb');
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, R, 0, 7); ctx.fillStyle = bg; ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = '#0d1117'; ctx.font = 'bold 8px ui-monospace, monospace'; ctx.fillText('git', ball.x, ball.y + 1);
+  // particles
+  for (const p of particles) { ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.c; ctx.fillRect(p.x - 2, p.y - 2, 4, 4); }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  // full-board flash + banner (not shaken)
+  if (flash && now < flash.until) { ctx.fillStyle = `rgba(${flash.c},${(flash.until - now) / 1000})`; ctx.fillRect(0, 0, W, W); }
+  if (banner && now < banner.until) {
+    ctx.fillStyle = 'rgba(13,17,23,.72)'; ctx.fillRect(0, 130, W, 100);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 34px system-ui, sans-serif'; ctx.fillText(banner.text, W / 2, 168);
+    ctx.fillStyle = '#8b949e'; ctx.font = '15px ui-monospace, monospace'; ctx.fillText(banner.sub, W / 2, 204);
+  }
+}
+
+function loop(now) {
+  const dtMs = Math.min(50, now - lastT); lastT = now;  // cap: a background tab must not teleport the ball
+  const f = dtMs / 16.667;
+  if (playing) { step(now, dtMs, f); hud(); }
+  particles = particles.filter(p => (p.life -= .025 * f) > 0);
+  for (const p of particles) { p.x += p.vx * f; p.y += p.vy * f; p.vx *= .94; p.vy *= .94; }
+  draw(now);
+  if (playing || particles.length) raf = requestAnimationFrame(loop);
+}
+
+// ---------- sensors ----------
+function onTilt(e) {
+  if (e.gamma == null) return;
+  rawTilt = { x: e.gamma, y: e.beta };
+  if (!base) base = { ...rawTilt };
+  const c = v => Math.max(-1, Math.min(1, v / TILT_MAX));
+  tilt = { x: c(e.gamma - base.x), y: c(e.beta - base.y) };
+}
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity;
+  if (!a || a.x == null) return;
+  if (prevAcc) {
+    const d = Math.abs(a.x - prevAcc.x) + Math.abs(a.y - prevAcc.y) + Math.abs(a.z - prevAcc.z);
+    const now = performance.now();
+    if (d > SHAKE_DELTA && now - lastShake > 800) { lastShake = now; forcePush(); }
+  }
+  prevAcc = { x: a.x, y: a.y, z: a.z };
+}
+async function askPermission(name) {
+  if (!(name in window)) return false;
+  if (typeof window[name].requestPermission !== 'function') return true;
+  try { return await window[name].requestPermission() === 'granted'; } catch { return false; }
+}
+async function enableSensors() {
+  if (sensor) return true;
+  // iOS 13+: must be asked from the tap that started the game
+  const motionOk = await askPermission('DeviceMotionEvent');
+  const orientOk = await askPermission('DeviceOrientationEvent');
+  if (motionOk) addEventListener('devicemotion', onMotion);
+  if (!orientOk) return false;
+  addEventListener('deviceorientation', onTilt);
+  // desktop browsers expose the API but never send real angles
+  return new Promise(res => { const t0 = performance.now(), poll = () => rawTilt ? res(true) : performance.now() - t0 > 800 ? res(false) : setTimeout(poll, 50); poll(); });
+}
+
+// ---------- camera AR (optional) ----------
+async function toggleAR() {
+  const v = $('cam');
+  if (!v.hidden) { v.srcObject?.getTracks().forEach(t => t.stop()); v.srcObject = null; v.hidden = true; $('ar').setAttribute('aria-pressed', 'false'); say('AR 모드를 껐습니다.'); if (!playing) draw(performance.now()); return; }
+  try {
+    v.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    v.hidden = false; await v.play();
+    $('ar').setAttribute('aria-pressed', 'true');
+    say('📷 AR 모드: 책상 위에 공이 굴러가요. 영상은 저장·전송하지 않습니다.');
+  } catch { say('카메라를 쓸 수 없어 일반 모드로 진행합니다.'); }
+  if (!playing) draw(performance.now());
+}
+
+// ---------- start ----------
+async function start() {
+  try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch {}
+  $('start').disabled = true;
+  sensor = await enableSensors();
+  results = []; forceUsed = 0; particles = []; base = rawTilt ? { ...rawTilt } : null;
+  loadStage(0);
+  playing = true;
+  $('start').hidden = true; $('start').disabled = false; $('result').hidden = true; $('controls').hidden = false;
+  if (!sensor) say('기울기 센서를 쓸 수 없어 방향 버튼·방향키·⚡ 버튼(스페이스)으로 플레이합니다.');
+  cancelAnimationFrame(raf); lastT = performance.now(); raf = requestAnimationFrame(loop);
+}
+
+// ---------- inputs ----------
+document.querySelectorAll('#pad button').forEach(b => {
+  const [dx, dy] = b.dataset.d.split(',').map(Number);
+  const on = e => { e.preventDefault(); keys = { x: dx, y: dy }; }, off = () => { keys = { x: 0, y: 0 }; };
+  b.addEventListener('pointerdown', on);
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, off));
+});
+const KEYMAP = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+const held = new Set();
+function syncKeys() { keys = { x: 0, y: 0 }; for (const k of held) { keys.x += KEYMAP[k][0]; keys.y += KEYMAP[k][1]; } }
+addEventListener('keydown', e => {
+  if (!playing) return;
+  if (KEYMAP[e.key]) { e.preventDefault(); held.add(e.key); syncKeys(); }
+  if (e.key === ' ') { e.preventDefault(); forcePush(); }
+});
+addEventListener('keyup', e => { if (KEYMAP[e.key]) { held.delete(e.key); syncKeys(); } });
+$('force').addEventListener('pointerdown', e => { e.preventDefault(); forcePush(); });
+$('force').addEventListener('keydown', e => { if (e.key === 'Enter') forcePush(); });
+$('start').onclick = start;
+$('again').onclick = start;
+$('ar').onclick = toggleAR;
+$('mute').onclick = () => { muted = !muted; $('mute').textContent = muted ? '🔇 소리 끔' : '🔊 소리 켬'; $('mute').setAttribute('aria-pressed', String(muted)); };
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('msg').textContent); say('📋 복사했습니다. git commit -m 에 붙여 보세요.'); }
+  catch { say('복사하지 못했습니다. 직접 선택해 복사하세요.'); }
+};
+$('share').onclick = () => navigator.share?.({ title: '기울여 머지', text: $('msg').textContent, url: location.href }).catch(() => {});
+
+// idle preview
+lv = 0; L = LEVELS[0]; tests = L.tests.map(() => false); stageMs = 0; stageConf = 0; charges = CHARGES; ghostUntil = 0; freezeUntil = 0;
+resetBall(); hud(); draw(performance.now());
+</script>
+</body>
+</html>
